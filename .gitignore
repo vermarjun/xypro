@@ -1,0 +1,9 @@
+node_modules/
+dist/
+*.log
+.env
+.DS_Store
+
+# Local proxy data (tokens, usage, config) live in ~/.codex-proxy by default,
+# but ignore them here too in case CODEX_PROXY_DATA_DIR points into the repo.
+.codex-proxy/
