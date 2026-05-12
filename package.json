@@ -1,0 +1,42 @@
+{
+  "name": "xypro",
+  "version": "0.1.0",
+  "description": "Your ChatGPT Codex, speaking fluent OpenAI on localhost.",
+  "license": "MIT",
+  "author": "vermarjun",
+  "type": "module",
+  "bin": {
+    "xypro": "bin/xypro.mjs"
+  },
+  "files": [
+    "bin",
+    "proxy/src",
+    "proxy/package.json",
+    "proxy/tsconfig.json",
+    "proxy/.env.example",
+    "web/src",
+    "web/index.html",
+    "web/package.json",
+    "web/tsconfig.json",
+    "web/vite.config.ts",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "openai",
+    "codex",
+    "chatgpt",
+    "proxy",
+    "openai-compatible",
+    "llm",
+    "cli"
+  ],
+  "scripts": {
+    "install:all": "npm --prefix proxy install && npm --prefix web install",
+    "dev:proxy": "npm --prefix proxy run dev",
+    "dev:web": "npm --prefix web run dev",
+    "dev": "(trap 'kill 0' INT TERM; npm --prefix proxy run dev & npm --prefix web run dev & wait)",
+    "build": "npm --prefix web run build",
+    "start": "node bin/xypro.mjs serve"
+  }
+}
