@@ -16,23 +16,27 @@ You keep writing normal OpenAI code. Xypro does the translation behind the scene
 
 That is the whole trick. Your app never knows Codex is involved.
 
-## Quick start
+## Install
 
 ```bash
-git clone <your-repo-url> xypro
-cd xypro
-npm install        # links the xypro command
-npx xypro auth     # sign in with ChatGPT once
-npx xypro serve    # start it, opens the control panel
+npm install -g xypro
 ```
 
-First run sets everything up for you. After that, `xypro serve` is all you need.
-
-To install the command globally so you can drop the `npx`:
+Then connect once and start it:
 
 ```bash
-npm link           # then just: xypro serve
+xypro auth     # sign in with ChatGPT, one time
+xypro serve    # start the proxy, opens the control panel
 ```
+
+Prefer not to install globally? Use npx:
+
+```bash
+npx xypro auth
+npx xypro serve
+```
+
+That is the whole setup. Your code keeps calling OpenAI, Xypro points it at Codex.
 
 ## Commands
 
