@@ -12,6 +12,7 @@
  *   CODEX_PROXY_DATA_DIR where tokens/usage/config live (default ~/.codex-proxy)
  */
 
+import fs from "fs";
 import os from "os";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -29,8 +30,18 @@ try {
 const port = Number(process.env.PORT ?? 1455);
 const baseURL = process.env.CODEX_BASE_URL ?? DEFAULT_BASE_URL;
 const redirectUri = process.env.CODEX_REDIRECT_URI ?? DEFAULT_REDIRECT_URI;
-const apiKey = process.env.PROXY_API_KEY ?? "";
 const dataDir = process.env.CODEX_PROXY_DATA_DIR ?? path.join(os.homedir(), ".codex-proxy");
+
+// API key: env wins, otherwise the file written by `xypro key` (kept in the data
+// dir, not the package dir, so it survives reinstalls and global installs).
+let apiKey = process.env.PROXY_API_KEY ?? "";
+if (!apiKey) {
+  try {
+    apiKey = fs.readFileSync(path.join(dataDir, "api-key"), "utf8").trim();
+  } catch {
+    apiKey = "";
+  }
+}
 
 // proxy/src -> proxy -> codex-proxy -> web/dist
 const webDist = path.resolve(__dirname, "..", "..", "web", "dist");

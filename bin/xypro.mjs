@@ -14,6 +14,7 @@
 import { spawn, spawnSync } from "child_process";
 import crypto from "crypto";
 import fs from "fs";
+import os from "os";
 import path from "path";
 import readline from "readline";
 import { fileURLToPath } from "url";
@@ -21,9 +22,10 @@ import { fileURLToPath } from "url";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PROXY = path.join(ROOT, "proxy");
 const WEB = path.join(ROOT, "web");
-const ENV_FILE = path.join(PROXY, ".env");
 const PORT = Number(process.env.PORT ?? 1455);
 const BASE = `http://localhost:${PORT}`;
+const DATA_DIR = process.env.CODEX_PROXY_DATA_DIR || path.join(os.homedir(), ".codex-proxy");
+const KEY_FILE = path.join(DATA_DIR, "api-key");
 
 // ── tiny helpers ──────────────────────────────────────────────────────────────
 
@@ -115,32 +117,16 @@ async function waitForServer(timeoutMs = 60000) {
 }
 
 function spawnProxy(quiet) {
-  const tsx = path.join(
-    PROXY,
-    "node_modules",
-    ".bin",
-    process.platform === "win32" ? "tsx.cmd" : "tsx",
-  );
-  return spawn(tsx, ["src/index.ts"], {
-    cwd: PROXY,
-    env: { ...process.env, PORT: String(PORT) },
-    stdio: quiet ? "ignore" : "inherit",
-  });
-}
-
-function readEnv() {
-  try {
-    return fs.readFileSync(ENV_FILE, "utf8");
-  } catch {
-    return "";
+  const env = { ...process.env, PORT: String(PORT) };
+  const compiled = path.join(PROXY, "dist", "index.js");
+  // Installed package: run the compiled server (only needs `express`).
+  if (fs.existsSync(compiled)) {
+    return spawn(process.execPath, [compiled], { cwd: PROXY, env, stdio: quiet ? "ignore" : "inherit" });
   }
-}
-
-function setEnvKey(key, value) {
-  const lines = readEnv().split("\n").filter((l) => !l.trim().startsWith(`${key}=`));
-  if (value !== null) lines.push(`${key}=${value}`);
-  fs.mkdirSync(path.dirname(ENV_FILE), { recursive: true });
-  fs.writeFileSync(ENV_FILE, lines.filter((l) => l.trim() !== "").join("\n") + "\n");
+  // Dev clone: run the TypeScript source through tsx.
+  ensureProxyDeps();
+  const tsx = path.join(PROXY, "node_modules", ".bin", process.platform === "win32" ? "tsx.cmd" : "tsx");
+  return spawn(tsx, ["src/index.ts"], { cwd: PROXY, env, stdio: quiet ? "ignore" : "inherit" });
 }
 
 // ── commands ──────────────────────────────────────────────────────────────────
@@ -167,8 +153,7 @@ async function serve() {
     openBrowser(BASE);
     return;
   }
-  ensureProxyDeps();
-  ensureWebBuilt();
+  ensureWebBuilt(); // no-op when the control panel is already built (installed package)
 
   const child = spawnProxy(false);
   const stop = () => {
@@ -187,7 +172,6 @@ async function serve() {
 
 async function auth() {
   banner();
-  ensureProxyDeps();
 
   const alreadyUp = await isUp();
   const child = alreadyUp ? null : spawnProxy(true);
@@ -257,14 +241,19 @@ async function auth() {
 
 function key(args) {
   banner();
+  fs.mkdirSync(DATA_DIR, { recursive: true });
   if (args[0] === "clear") {
-    setEnvKey("PROXY_API_KEY", null);
+    try {
+      fs.rmSync(KEY_FILE);
+    } catch {
+      /* nothing to clear */
+    }
     say("  API key removed. The proxy is open now (fine for local use).");
     say(c.dim("  Restart xypro serve to apply."));
     return;
   }
   const value = args[0] || crypto.randomBytes(24).toString("hex");
-  setEnvKey("PROXY_API_KEY", value);
+  fs.writeFileSync(KEY_FILE, value + "\n", { mode: 0o600 });
   say("  API key set:");
   say("  " + c.cyan(value));
   say("");

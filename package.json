@@ -1,6 +1,6 @@
 {
   "name": "xypro",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Your ChatGPT Codex, speaking fluent OpenAI on localhost.",
   "license": "MIT",
   "author": "vermarjun",
@@ -8,17 +8,15 @@
   "bin": {
     "xypro": "bin/xypro.mjs"
   },
+  "engines": {
+    "node": ">=20.12.0"
+  },
   "files": [
     "bin",
-    "proxy/src",
+    "proxy/dist",
     "proxy/package.json",
-    "proxy/tsconfig.json",
     "proxy/.env.example",
-    "web/src",
-    "web/index.html",
-    "web/package.json",
-    "web/tsconfig.json",
-    "web/vite.config.ts",
+    "web/dist",
     "README.md",
     "LICENSE"
   ],
@@ -31,12 +29,24 @@
     "llm",
     "cli"
   ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vermarjun/xypro.git"
+  },
+  "homepage": "https://github.com/vermarjun/xypro#readme",
+  "bugs": {
+    "url": "https://github.com/vermarjun/xypro/issues"
+  },
+  "dependencies": {
+    "express": "^4.21.2"
+  },
   "scripts": {
     "install:all": "npm --prefix proxy install && npm --prefix web install",
     "dev:proxy": "npm --prefix proxy run dev",
     "dev:web": "npm --prefix web run dev",
     "dev": "(trap 'kill 0' INT TERM; npm --prefix proxy run dev & npm --prefix web run dev & wait)",
-    "build": "npm --prefix web run build",
-    "start": "node bin/xypro.mjs serve"
+    "build": "npm --prefix proxy run build && npm --prefix web run build",
+    "start": "node bin/xypro.mjs serve",
+    "prepublishOnly": "npm run build"
   }
 }
