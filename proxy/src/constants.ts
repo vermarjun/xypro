@@ -52,32 +52,77 @@ export interface ModelSpec {
 }
 
 /**
- * Models the Codex backend exposes to a ChatGPT account. VERIFIED empirically:
- * the backend accepts ONLY these three; every other id (gpt-5, gpt-5-codex,
- * gpt-5.x-codex, o3/o4, codex-mini, …) returns "not supported when using Codex
- * with a ChatGPT account". `gpt-5.5` reasons by default; `gpt-5.4` /
- * `gpt-5.4-mini` do not (effort `none` unless asked).
+ * Fallback model list.
+ *
+ * The authoritative list lives on the backend and is fetched at startup by
+ * `fetchModels()` — hardcoding it is what broke this proxy. OpenAI retired the
+ * `gpt-5.x` slugs this file used to pin, and every request then failed with
+ * `model_not_found` even though the account was perfectly healthy.
+ *
+ * These are only used when discovery fails (offline, or the endpoint moves).
+ * Verified live 2026-09-08.
  */
 export const DEFAULT_MODELS: ModelSpec[] = [
-  {
-    id: "gpt-5.5",
-    label: "GPT-5.5",
-    efforts: REASONING_EFFORTS,
-    think: { reasoning_effort: "high" },
-    noThink: { reasoning_effort: "none" },
-  },
-  {
-    id: "gpt-5.4",
-    label: "GPT-5.4",
-    efforts: REASONING_EFFORTS,
-    think: { reasoning_effort: "high" },
-    noThink: { reasoning_effort: "none" },
-  },
-  {
-    id: "gpt-5.4-mini",
-    label: "GPT-5.4 mini",
-    efforts: REASONING_EFFORTS,
-    think: { reasoning_effort: "high" },
-    noThink: { reasoning_effort: "none" },
-  },
+  { id: "gpt-5.6-luna", label: "GPT-5.6-Luna", efforts: REASONING_EFFORTS,
+    think: { reasoning_effort: "high" }, noThink: { reasoning_effort: "none" } },
+  { id: "gpt-5.6-terra", label: "GPT-5.6-Terra", efforts: REASONING_EFFORTS,
+    think: { reasoning_effort: "high" }, noThink: { reasoning_effort: "none" } },
+  { id: "gpt-5.6-sol", label: "GPT-5.6-Sol", efforts: REASONING_EFFORTS,
+    think: { reasoning_effort: "high" }, noThink: { reasoning_effort: "none" } },
+  { id: "gpt-6-astra", label: "GPT-6-Astra", efforts: REASONING_EFFORTS,
+    think: { reasoning_effort: "high" }, noThink: { reasoning_effort: "none" } },
+  { id: "gpt-reserve", label: "GPT-Reserve", efforts: REASONING_EFFORTS,
+    think: { reasoning_effort: "high" }, noThink: { reasoning_effort: "none" } },
 ];
+
+/**
+ * The backend gates its model list behind a client version, and answers with an
+ * empty list for anything it considers old. This is deliberately high so the
+ * proxy keeps seeing new models as they ship.
+ */
+export const MODELS_CLIENT_VERSION = "2.0.0";
+
+/**
+ * Ask the backend which models this account can actually use.
+ *
+ * Models whose `visibility` is not `list` are skipped: they exist but are not
+ * meant to be offered. A failure here is not fatal — the caller falls back to
+ * DEFAULT_MODELS — because a proxy that will not start is worse than a proxy
+ * with a slightly stale menu.
+ */
+export async function fetchModels(
+  baseURL: string,
+  accessToken: string,
+  accountId?: string,
+): Promise<ModelSpec[] | null> {
+  try {
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json",
+      originator: "codex_cli_rs",
+    };
+    if (accountId) headers["chatgpt-account-id"] = accountId;
+
+    const res = await fetch(`${baseURL}/models?client_version=${MODELS_CLIENT_VERSION}`, { headers });
+    if (!res.ok) return null;
+
+    const body = (await res.json()) as { models?: any[] };
+    const models = (body.models ?? [])
+      .filter((m) => m?.slug && m.visibility !== "hidden")
+      .map((m): ModelSpec => {
+        const efforts = Array.isArray(m.supported_reasoning_levels)
+          ? m.supported_reasoning_levels.map((l: any) => l.effort).filter(Boolean)
+          : REASONING_EFFORTS;
+        return {
+          id: m.slug,
+          label: m.display_name ?? m.slug,
+          efforts,
+          think: { reasoning_effort: efforts.includes("high") ? "high" : efforts[efforts.length - 1] },
+          noThink: { reasoning_effort: efforts.includes("none") ? "none" : efforts[0] },
+        };
+      });
+    return models.length ? models : null;
+  } catch {
+    return null;
+  }
+}

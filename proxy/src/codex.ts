@@ -168,9 +168,56 @@ interface ChatMessagePart {
   type?: string;
   text?: string;
 }
+interface ChatToolCall {
+  id?: string;
+  type?: string;
+  function?: { name?: string; arguments?: string };
+}
 interface ChatMessage {
   role: string;
   content: string | ChatMessagePart[];
+  /** assistant turns that called tools */
+  tool_calls?: ChatToolCall[];
+  /** role:"tool" turns answering a specific call */
+  tool_call_id?: string;
+  name?: string;
+}
+
+/** A function call the model asked for, normalised out of the Responses stream. */
+export interface FunctionCall {
+  call_id: string;
+  name: string;
+  arguments: string;
+}
+
+/**
+ * chat/completions nests the schema under `function`; the Responses API wants
+ * it flat. Anything that is not a function tool is dropped, because the Codex
+ * backend rejects unknown tool types outright.
+ */
+function toResponsesTools(tools: unknown): Record<string, unknown>[] | undefined {
+  if (!Array.isArray(tools)) return undefined;
+  const out = tools
+    .map((t: any) => {
+      const fn = t?.function ?? (t?.name ? t : null);
+      if (!fn?.name) return null;
+      return {
+        type: "function",
+        name: fn.name,
+        description: fn.description ?? "",
+        parameters: fn.parameters ?? { type: "object", properties: {} },
+        strict: false,
+      };
+    })
+    .filter(Boolean) as Record<string, unknown>[];
+  return out.length ? out : undefined;
+}
+
+function toResponsesToolChoice(choice: unknown): unknown {
+  if (choice === undefined || choice === null) return undefined;
+  if (typeof choice === "string") return choice;
+  const named = (choice as any)?.function?.name;
+  return named ? { type: "function", name: named } : undefined;
 }
 
 function messageText(content: ChatMessage["content"]): string {
@@ -213,17 +260,46 @@ export function chatToResponses(
   );
   const summary = opts.reasoningSummary?.trim() || "auto";
 
-  // system → developer per the Codex CLI source.
-  const input = messages.map((m) => ({
-    type: "message",
-    role: m.role === "system" ? "developer" : m.role,
-    content: [
-      {
-        type: m.role === "assistant" ? "output_text" : "input_text",
-        text: messageText(m.content),
-      },
-    ],
-  }));
+  // system → developer per the Codex CLI source. Tool turns are not messages in
+  // the Responses API — a call is a `function_call` item and its result is a
+  // `function_call_output` item — so the flat message list is expanded here.
+  const input: Record<string, unknown>[] = [];
+  for (const m of messages) {
+    if (m.role === "tool") {
+      input.push({
+        type: "function_call_output",
+        call_id: m.tool_call_id ?? "",
+        output: messageText(m.content),
+      });
+      continue;
+    }
+
+    const text = messageText(m.content);
+    if (text || !m.tool_calls?.length) {
+      input.push({
+        type: "message",
+        role: m.role === "system" ? "developer" : m.role,
+        content: [
+          {
+            type: m.role === "assistant" ? "output_text" : "input_text",
+            text,
+          },
+        ],
+      });
+    }
+
+    for (const tc of m.tool_calls ?? []) {
+      input.push({
+        type: "function_call",
+        call_id: tc.id ?? "",
+        name: tc.function?.name ?? "",
+        arguments: tc.function?.arguments ?? "{}",
+      });
+    }
+  }
+
+  const tools = toResponsesTools(body["tools"]);
+  const toolChoice = toResponsesToolChoice(body["tool_choice"]);
 
   return {
     model: body["model"] as string,
@@ -234,6 +310,11 @@ export function chatToResponses(
     instructions: "",
     input,
     reasoning: effort ? { effort, summary } : { summary },
+    ...(tools ? { tools } : {}),
+    ...(tools && toolChoice !== undefined ? { tool_choice: toolChoice } : {}),
+    ...(tools && body["parallel_tool_calls"] !== undefined
+      ? { parallel_tool_calls: body["parallel_tool_calls"] }
+      : {}),
   };
 }
 
@@ -244,6 +325,17 @@ export interface ParsedSse {
   reasoning: string;
   inputTokens: number;
   outputTokens: number;
+  toolCalls: FunctionCall[];
+}
+
+/** Responses emits a completed function call as an output item. */
+function functionCallFrom(item: any): FunctionCall | null {
+  if (!item || item.type !== "function_call") return null;
+  return {
+    call_id: item.call_id ?? item.id ?? "",
+    name: item.name ?? "",
+    arguments: typeof item.arguments === "string" ? item.arguments : JSON.stringify(item.arguments ?? {}),
+  };
 }
 
 export function parseCodexSSE(raw: string): ParsedSse {
@@ -251,6 +343,7 @@ export function parseCodexSSE(raw: string): ParsedSse {
   let reasoning = "";
   let inputTokens = 0;
   let outputTokens = 0;
+  const toolCalls: FunctionCall[] = [];
 
   for (const line of raw.split("\n")) {
     const trimmed = line.trim();
@@ -262,11 +355,15 @@ export function parseCodexSSE(raw: string): ParsedSse {
       const evt = JSON.parse(payload) as {
         type?: string;
         delta?: string;
+        item?: unknown;
         response?: { usage?: { input_tokens?: number; output_tokens?: number } };
         usage?: { input_tokens?: number; output_tokens?: number };
       };
       const type = evt.type ?? "";
-      if (type === "response.output_text.delta") {
+      if (type === "response.output_item.done") {
+        const fc = functionCallFrom(evt.item);
+        if (fc) toolCalls.push(fc);
+      } else if (type === "response.output_text.delta") {
         text += evt.delta ?? "";
       } else if (
         type === "response.reasoning_summary_text.delta" ||
@@ -283,7 +380,7 @@ export function parseCodexSSE(raw: string): ParsedSse {
     }
   }
 
-  return { text, reasoning, inputTokens, outputTokens };
+  return { text, reasoning, inputTokens, outputTokens, toolCalls };
 }
 
 export interface Usage {
@@ -306,10 +403,21 @@ export function buildChatCompletion(
         index: 0,
         message: {
           role: "assistant",
-          content: parsed.text,
+          // OpenAI clients expect null content when the turn is purely a call.
+          content: parsed.toolCalls.length && !parsed.text ? null : parsed.text,
           ...(parsed.reasoning ? { reasoning: parsed.reasoning } : {}),
+          ...(parsed.toolCalls.length
+            ? {
+                tool_calls: parsed.toolCalls.map((c, i) => ({
+                  index: i,
+                  id: c.call_id,
+                  type: "function",
+                  function: { name: c.name, arguments: c.arguments },
+                })),
+              }
+            : {}),
         },
-        finish_reason: "stop",
+        finish_reason: parsed.toolCalls.length ? "tool_calls" : "stop",
       },
     ],
     usage: {
@@ -332,6 +440,8 @@ export class CodexStreamTranslator {
   private readonly created = Math.floor(Date.now() / 1000);
   private buffer = "";
   private roleEmitted = false;
+  private toolIndex = 0;
+  private sawToolCall = false;
   usage: Usage = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
 
   constructor(private readonly model: string) {}
@@ -365,6 +475,7 @@ export class CodexStreamTranslator {
       let evt: {
         type?: string;
         delta?: string;
+        item?: unknown;
         response?: { usage?: { input_tokens?: number; output_tokens?: number } };
         usage?: { input_tokens?: number; output_tokens?: number };
       };
@@ -381,6 +492,33 @@ export class CodexStreamTranslator {
         if (u?.input_tokens !== undefined) this.usage.prompt_tokens = u.input_tokens;
         if (u?.output_tokens !== undefined) this.usage.completion_tokens = u.output_tokens;
         this.usage.total_tokens = this.usage.prompt_tokens + this.usage.completion_tokens;
+        continue;
+      }
+
+      // A completed function call arrives as one item rather than as deltas, so
+      // it is emitted whole: name and arguments together in a single chunk.
+      // Clients accumulate by index, and a one-shot chunk is valid input.
+      if (type === "response.output_item.done") {
+        const fc = functionCallFrom(evt.item);
+        if (!fc) continue;
+        if (!this.roleEmitted) {
+          out += this.chunk({ role: "assistant" }, null);
+          this.roleEmitted = true;
+        }
+        out += this.chunk(
+          {
+            tool_calls: [
+              {
+                index: this.toolIndex++,
+                id: fc.call_id,
+                type: "function",
+                function: { name: fc.name, arguments: fc.arguments },
+              },
+            ],
+          },
+          null,
+        );
+        this.sawToolCall = true;
         continue;
       }
 
@@ -402,6 +540,6 @@ export class CodexStreamTranslator {
   }
 
   end(): string {
-    return this.chunk({}, "stop") + "data: [DONE]\n\n";
+    return this.chunk({}, this.sawToolCall ? "tool_calls" : "stop") + "data: [DONE]\n\n";
   }
 }

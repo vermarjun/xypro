@@ -38,6 +38,31 @@ npx xypro serve
 
 That is the whole setup. Your code keeps calling OpenAI, Xypro points it at Codex.
 
+## Models
+
+Xypro asks the Codex backend which models your account can actually use, every
+time it starts, and serves that list at `/v1/models`. It does not ship a
+hardcoded list. An earlier version did, OpenAI retired those slugs, and every
+request then failed with `model_not_found` while the account itself was fine.
+
+`POST /v1/models/refresh` re-reads the list without a restart, and a built-in
+fallback covers the case where discovery fails.
+
+The backend occasionally advertises a slug it will not actually serve. If one
+model 404s, pick another from `/v1/models`.
+
+## Tools
+
+Function calling works. `tools`, `tool_choice` and `parallel_tool_calls` are
+translated into the Responses API, assistant `tool_calls` and `role:"tool"`
+turns become `function_call` / `function_call_output` items, and completed
+calls come back as OpenAI `tool_calls` in both streaming and non-streaming
+responses. Agent frameworks work against it unmodified.
+
+```bash
+node scripts/smoke.mjs   # with `xypro serve` already running
+```
+
 ## Commands
 
 - `xypro serve` starts the proxy and opens the control panel.

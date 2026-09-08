@@ -19,6 +19,7 @@ import { Readable } from "stream";
 import {
   DEFAULT_BASE_URL,
   DEFAULT_MODELS,
+  fetchModels,
   DEFAULT_REDIRECT_URI,
   type ModelSpec,
 } from "./constants.js";
@@ -103,7 +104,17 @@ export function createServer(opts: ServerOptions) {
     return headers;
   }
 
-  /** POST the responses body, refreshing + retrying once on a 401. */
+  /**
+   * POST the responses body, refreshing + retrying once on a 401.
+   *
+   * The Codex backend also returns transient 404 `model_not_found` and 429/5xx
+   * for a model it served correctly moments earlier, so those are retried with
+   * backoff. Without this an agent loop dies mid-run on a blip, and callers
+   * cannot retry for us because a 404 is not a retryable status to them.
+   */
+  const TRANSIENT = new Set([404, 408, 409, 425, 429, 500, 502, 503, 504]);
+  const MAX_ATTEMPTS = Number(process.env.XYPRO_UPSTREAM_ATTEMPTS ?? 4);
+
   async function callResponses(responsesBody: unknown): Promise<Response2> {
     const doCall = async (tokens: ProviderTokens) =>
       fetch(`${opts.baseURL}/responses`, {
@@ -115,14 +126,26 @@ export function createServer(opts: ServerOptions) {
     let tokens = store.get(PROVIDER);
     if (!tokens) throw new HttpError(503, `Codex not connected. Open the frontend and connect first.`);
 
-    let res = await doCall(tokens);
-    if (res.status === 401 && tokens.refreshToken) {
-      await refreshAccessToken();
-      const refreshed = store.get(PROVIDER);
-      if (refreshed) {
-        tokens = refreshed;
-        res = await doCall(tokens);
+    let res!: Response2;
+    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+      res = await doCall(tokens);
+
+      if (res.status === 401 && tokens.refreshToken) {
+        await refreshAccessToken();
+        const refreshed = store.get(PROVIDER);
+        if (refreshed) {
+          tokens = refreshed;
+          res = await doCall(tokens);
+        }
       }
+
+      if (!TRANSIENT.has(res.status) || attempt === MAX_ATTEMPTS) return res;
+
+      // The body must be drained before the socket can be reused.
+      await res.text().catch(() => undefined);
+      const backoff = 400 * 2 ** (attempt - 1) + Math.floor(Math.random() * 250);
+      console.warn(`[xypro] upstream ${res.status}; retry ${attempt}/${MAX_ATTEMPTS - 1} in ${backoff}ms`);
+      await new Promise((r) => setTimeout(r, backoff));
     }
     return res;
   }
@@ -538,7 +561,36 @@ export function createServer(opts: ServerOptions) {
     });
   }
 
-  return { app, store, usage, config };
+  /**
+   * Replace the model menu with whatever the backend actually offers.
+   *
+   * Mutates in place because `opts.models` is read at request time by
+   * /v1/models and by the control panel. Pinning a model list in source is what
+   * broke this proxy when OpenAI retired the gpt-5.x slugs, so discovery runs
+   * on every start and the hardcoded list is only a fallback.
+   */
+  async function refreshModels(): Promise<boolean> {
+    const tokens = store.get(PROVIDER);
+    if (!tokens?.accessToken) return false;
+    const live = await fetchModels(opts.baseURL, tokens.accessToken, tokens.accountId ?? undefined);
+    if (!live?.length) return false;
+    opts.models.splice(0, opts.models.length, ...live);
+    return true;
+  }
+
+  // Fire and forget: a slow or failed discovery must not delay listening.
+  void refreshModels().then((ok) => {
+    if (ok) console.log(`[xypro] models: ${opts.models.map((m) => m.id).join(", ")}`);
+    else console.warn("[xypro] model discovery failed; using the built-in fallback list");
+  });
+
+  app.post("/v1/models/refresh", async (req, res) => {
+    if (!checkApiKey(req, res)) return;
+    const ok = await refreshModels();
+    res.json({ refreshed: ok, models: opts.models.map((m) => m.id) });
+  });
+
+  return { app, store, usage, config, refreshModels };
 }
 
 // ── helpers ─────────────────────────────────────────────────────────────────
